@@ -1,0 +1,246 @@
+import streamlit as st
+import numpy as np
+import plotly.graph_objects as go
+from scipy.interpolate import CubicSpline
+
+# =============================================
+# CONFIGURACIÓN DE LA PÁGINA
+# =============================================
+st.set_page_config(page_title="Interpolación de Cámaras - Fútbol", layout="wide")
+st.title("⚽ Interpolación de Cámaras para Repeticiones de Fútbol")
+st.markdown("**Visualización de trayectorias continuas con Splines de Catmull-Rom**")
+
+# =============================================
+# 1. DEFINIR EL CAMPO DE FÚTBOL
+# =============================================
+campo_x = 105
+campo_z = 68
+
+def crear_campo_3d():
+    """Genera las líneas del campo de fútbol en 3D"""
+    # Línea de banda
+    x = [-campo_x/2, campo_x/2, campo_x/2, -campo_x/2, -campo_x/2]
+    z = [-campo_z/2, -campo_z/2, campo_z/2, campo_z/2, -campo_z/2]
+    y = [0]*5
+    
+    # Círculo central
+    theta = np.linspace(0, 2*np.pi, 50)
+    r = 9.15
+    cx = r * np.cos(theta)
+    cz = r * np.sin(theta)
+    cy = np.zeros_like(cx)
+    
+    return x, y, z, cx, cy, cz
+
+# =============================================
+# 2. CÁMARAS REALES
+# =============================================
+camaras_reales = np.array([
+    [-55, 25, -35], [55, 25, -35], [55, 25, 35], [-55, 25, 35],
+    [-60, 15, -20], [60, 15, -20], [60, 15, 20], [-60, 15, 20],
+    [0, 10, -42], [0, 10, 42], [-20, 40, -10], [20, 40, 10],
+])
+
+nombres_camaras = [f"Cámara {i+1}" for i in range(len(camaras_reales))]
+
+# =============================================
+# 3. PUNTOS DE CONTROL (TRAYECTORIA DE LA CÁMARA VIRTUAL)
+# =============================================
+puntos_control = np.array([
+    [0, 30, -30], [-20, 20, -20], [-30, 10, -10],
+    [-35, 5, 0], [-30, 8, 10], [0, 15, 20], [20, 20, 10],
+])
+
+# =============================================
+# 4. FUNCIÓN DE INTERPOLACIÓN CATMULL-ROM
+# =============================================
+def catmull_rom_spline(P0, P1, P2, P3, t):
+    t2, t3 = t*t, t*t*t
+    return 0.5 * (
+        (-t3 + 2*t2 - t) * P0 +
+        (3*t3 - 5*t2 + 2) * P1 +
+        (-3*t3 + 4*t2 + t) * P2 +
+        (t3 - t2) * P3
+    )
+
+def generar_trayectoria(puntos, num_puntos=50):
+    n = len(puntos)
+    trayectoria = []
+    puntos_ext = np.vstack([puntos[0], puntos, puntos[-1]])
+    for i in range(1, n):
+        P0, P1, P2, P3 = puntos_ext[i-1], puntos_ext[i], puntos_ext[i+1], puntos_ext[i+2] if i+2 < len(puntos_ext) else puntos_ext[-1]
+        for j in range(num_puntos):
+            t = j / num_puntos
+            trayectoria.append(catmull_rom_spline(P0, P1, P2, P3, t))
+    return np.array(trayectoria)
+
+trayectoria_virtual = generar_trayectoria(puntos_control, 30)
+
+# =============================================
+# 5. CÁLCULO DE PESOS (INTERPOLACIÓN IDW)
+# =============================================
+def calcular_pesos(pos_virtual, camaras, p=2):
+    distancias = np.linalg.norm(camaras - pos_virtual, axis=1)
+    distancias = np.maximum(distancias, 0.001)
+    pesos = 1.0 / (distancias ** p)
+    return pesos / np.sum(pesos)
+
+# =============================================
+# 6. INTERFAZ DE USUARIO
+# =============================================
+col1, col2 = st.columns([3, 1])
+
+with col1:
+    # Control deslizante para el progreso
+    progreso = st.slider(
+        "**Progreso de la repetición**",
+        0, len(trayectoria_virtual)-1, 0,
+        format="%d",
+        help="Mueve el slider para ver la cámara virtual en diferentes momentos de la jugada"
+    )
+    
+    # Botón de reproducción automática
+    if st.button("▶️ Reproducir jugada"):
+        st.balloons()
+        st.info("¡Reproduciendo trayectoria! (En la versión real, esto animaría el gráfico)")
+
+with col2:
+    st.metric("Progreso", f"{progreso}/{len(trayectoria_virtual)-1}")
+    st.metric("Velocidad", "Normal")
+    
+    # Mostrar punto de control actual
+    idx_control = min(progreso // 30, len(puntos_control)-1)
+    st.caption(f"Punto de control: {idx_control+1}")
+
+# =============================================
+# 7. GRÁFICO 3D INTERACTIVO CON PLOTLY
+# =============================================
+pos_virtual = trayectoria_virtual[progreso]
+pesos = calcular_pesos(pos_virtual, camaras_reales)
+
+# Crear figura
+fig = go.Figure()
+
+# --- Campo de fútbol ---
+x, y, z, cx, cy, cz = crear_campo_3d()
+fig.add_trace(go.Scatter3d(
+    x=x, y=y, z=z,
+    mode='lines', line=dict(color='green', width=2),
+    name='Campo'
+))
+fig.add_trace(go.Scatter3d(
+    x=cx, y=cy, z=cz,
+    mode='lines', line=dict(color='green', width=1, dash='dash'),
+    name='Círculo central'
+))
+
+# --- Cámaras reales ---
+fig.add_trace(go.Scatter3d(
+    x=camaras_reales[:,0], y=camaras_reales[:,1], z=camaras_reales[:,2],
+    mode='markers+text',
+    marker=dict(size=10, color='red', symbol='triangle-up'),
+    text=nombres_camaras,
+    textposition='top center',
+    name='Cámaras reales'
+))
+
+# --- Trayectoria virtual ---
+fig.add_trace(go.Scatter3d(
+    x=trayectoria_virtual[:,0], y=trayectoria_virtual[:,1], z=trayectoria_virtual[:,2],
+    mode='lines',
+    line=dict(color='blue', width=3, dash='solid'),
+    name='Trayectoria virtual'
+))
+
+# --- Cámara virtual actual ---
+fig.add_trace(go.Scatter3d(
+    x=[pos_virtual[0]], y=[pos_virtual[1]], z=[pos_virtual[2]],
+    mode='markers',
+    marker=dict(size=15, color='cyan', symbol='circle', line=dict(color='blue', width=2)),
+    name='Cámara virtual'
+))
+
+# --- Líneas de interpolación (pesos) ---
+for i, cam_real in enumerate(camaras_reales):
+    grosor = 1 + pesos[i] * 5  # entre 1 y 6
+    opacidad = 0.3 + pesos[i] * 0.7
+    fig.add_trace(go.Scatter3d(
+        x=[pos_virtual[0], cam_real[0]],
+        y=[pos_virtual[1], cam_real[1]],
+        z=[pos_virtual[2], cam_real[2]],
+        mode='lines',
+        line=dict(color='gray', width=grosor),
+        opacity=opacidad,
+        showlegend=False,
+        hoverinfo='skip'
+    ))
+    # Etiqueta con el peso
+    fig.add_trace(go.Scatter3d(
+        x=[cam_real[0]], y=[cam_real[1]+2], z=[cam_real[2]],
+        mode='text',
+        text=[f'{pesos[i]:.2f}'],
+        textfont=dict(size=10, color='red'),
+        showlegend=False,
+        hoverinfo='skip'
+    ))
+
+# --- Puntos de control destacados ---
+fig.add_trace(go.Scatter3d(
+    x=puntos_control[:,0], y=puntos_control[:,1], z=puntos_control[:,2],
+    mode='markers',
+    marker=dict(size=8, color='orange', symbol='diamond'),
+    name='Puntos de control'
+))
+
+# --- Configuración del gráfico ---
+fig.update_layout(
+    scene=dict(
+        xaxis=dict(title='X (metros)', range=[-70, 70]),
+        yaxis=dict(title='Y (altura)', range=[0, 50]),
+        zaxis=dict(title='Z (metros)', range=[-50, 50]),
+        aspectmode='manual',
+        aspectratio=dict(x=1.5, y=1, z=1),
+        camera=dict(eye=dict(x=1.5, y=1.2, z=1.5))
+    ),
+    width=800,
+    height=700,
+    margin=dict(l=0, r=0, b=0, t=0),
+    legend=dict(x=0.02, y=0.98, bgcolor='rgba(255,255,255,0.8)')
+)
+
+# =============================================
+# 8. MOSTRAR GRÁFICO Y METADATOS
+# =============================================
+st.plotly_chart(fig, use_container_width=True)
+
+# =============================================
+# 9. INFORMACIÓN ADICIONAL
+# =============================================
+with st.expander("📊 Detalles técnicos de la interpolación"):
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.metric("Cámaras reales", len(camaras_reales))
+        st.metric("Puntos de control", len(puntos_control))
+    with col2:
+        st.metric("Total de fotogramas", len(trayectoria_virtual))
+        st.metric("Método", "Catmull-Rom Spline")
+    with col3:
+        st.metric("Posición X", f"{pos_virtual[0]:.1f} m")
+        st.metric("Posición Y", f"{pos_virtual[1]:.1f} m")
+        st.metric("Posición Z", f"{pos_virtual[2]:.1f} m")
+
+    st.write("**Pesos de interpolación de cada cámara real:**")
+    df_pesos = pd.DataFrame({
+        'Cámara': nombres_camaras,
+        'Peso': pesos,
+        'Distancia (m)': np.linalg.norm(camaras_reales - pos_virtual, axis=1)
+    })
+    st.dataframe(df_pesos.sort_values('Peso', ascending=False))
+
+# =============================================
+# 10. PIE DE PÁGINA
+# =============================================
+st.caption("""
+**Concepto:** Los Splines de Catmull-Rom interpolan curvas suaves basándose en puntos de control para lograr transiciones naturales.
+**Aplicación:** Recreación de ángulos imposibles en repeticiones de fútbol (VAR).
+""")
